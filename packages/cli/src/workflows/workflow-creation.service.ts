@@ -1,7 +1,6 @@
-import type { RedactionFloor } from '@n8n/api-types';
+import { isSafeObjectKey, type RedactionFloor } from '@n8n/api-types';
 import { LicenseState, Logger } from '@n8n/backend-common';
-import { EventService, CredentialsFinderService } from '@n8n/backend-services';
-import { GlobalConfig } from '@n8n/config';
+import { EventService, CredentialsFinderService, loginIdOf } from '@n8n/backend-services';
 import type { EntityManager, User, Project, Folder, OperationContext } from '@n8n/db';
 import {
 	ProjectRepository,
@@ -19,7 +18,6 @@ import { v4 as uuid } from 'uuid';
 import { BadRequestError, ForbiddenError, InternalServerError, NotFoundError } from '@n8n/errors';
 import { WorkflowValidationError } from '@/errors/response-errors/workflow-validation.error';
 import { UninspectableSubworkflowSourceError } from '@/errors/uninspectable-subworkflow-source.error';
-import { loginIdOf } from '@/events/login-id';
 import type { WorkflowActionSource } from '@/events/maps/relay.event-map';
 import { ExternalHooks, toWorkflowLifecycleHookActor } from '@/external-hooks';
 import { validateEntity } from '@/generic-helpers';
@@ -64,7 +62,6 @@ export class WorkflowCreationService {
 		private readonly externalHooks: ExternalHooks,
 		private readonly projectService: ProjectService,
 		private readonly eventService: EventService,
-		private readonly globalConfig: GlobalConfig,
 		private readonly workflowFinderService: WorkflowFinderService,
 		private readonly licenseState: LicenseState,
 		private readonly projectRepository: ProjectRepository,
@@ -176,6 +173,11 @@ export class WorkflowCreationService {
 			batchContext,
 		} = options;
 
+		// Callers can preset the id, so every create path applies the REST workflow id rule.
+		if (newWorkflow.id && !isSafeObjectKey(newWorkflow.id)) {
+			throw new BadRequestError('Invalid workflow id');
+		}
+
 		// Ensure workflow is created as inactive
 		// oxlint-disable-next-line typescript/no-deprecated
 		newWorkflow.active = false;
@@ -186,7 +188,7 @@ export class WorkflowCreationService {
 
 		await validateEntity(newWorkflow);
 
-		if (tagIds?.length && !this.globalConfig.tags.disabled) {
+		if (tagIds?.length) {
 			newWorkflow.tags = await this.tagRepository.findMany(tagIds);
 		}
 
@@ -410,7 +412,7 @@ export class WorkflowCreationService {
 			throw new InternalServerError('Failed to save workflow');
 		}
 
-		if (tagIds && !this.globalConfig.tags.disabled && savedWorkflow.tags) {
+		if (tagIds && savedWorkflow.tags) {
 			savedWorkflow.tags = this.tagService.sortByRequestOrder(savedWorkflow.tags, {
 				requestOrder: tagIds,
 			});

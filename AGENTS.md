@@ -196,7 +196,6 @@ The monorepo is organized into these key packages:
 
 - Each package has isolated build configuration and can be developed independently
 - Hot reload works across the full stack during development
-- Node development uses dedicated `node-dev` CLI tool
 - Workflow tests are JSON-based for integration testing
 - AI features have dedicated development workflow (`pnpm dev:ai`)
 
@@ -357,10 +356,11 @@ extends one of those layers):
   that file and the rule files require security (IAM) approval via OWNERS.
 
 ### Frontend Development
-- Refer to `packages/frontend/AGENTS.md`
+- Before frontend work, read `packages/frontend/AGENTS.md` and each `AGENTS.md`
+  in a folder that you change
 - **All UI text must use i18n** - add translations to `@n8n/i18n` package
 - **Use CSS variables directly** - never hardcode spacing as px values
-- **data-testid must be a single value** (no spaces or multiple values)
+- **data-test-id must be a single value** (no spaces or multiple values)
 - Always use the `n8n:ui-design` skill in reviews
 
 ### Verify changes

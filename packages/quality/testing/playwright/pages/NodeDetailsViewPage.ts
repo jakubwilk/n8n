@@ -375,7 +375,7 @@ export class NodeDetailsViewPage extends BasePage {
 	}
 
 	getPlaceholderText(text: string) {
-		return this.page.getByText(text);
+		return this.container.getByText(text);
 	}
 
 	async setParameterDropdown(parameterName: string, optionText: string): Promise<void> {
@@ -660,7 +660,7 @@ export class NodeDetailsViewPage extends BasePage {
 
 	/**
 	 * Fullscreen code editor dialog.
-	 * The node details view is also a dialog, so this locator stays on the editor.
+	 * It teleports outside the NDV. The filter distinguishes it from the NDV dialog.
 	 */
 	getCodeEditorDialog() {
 		return this.page.getByRole('dialog').filter({
@@ -732,6 +732,17 @@ export class NodeDetailsViewPage extends BasePage {
 
 	getNodeNameContainer() {
 		return this.container.getByTestId('node-title-container');
+	}
+
+	/** The text input the node title turns into once you click it. */
+	getNodeNameInput(): Locator {
+		return this.getNodeNameContainer().getByTestId('inline-edit-input');
+	}
+
+	/** Clicks the node title and waits for its rename input to take focus. */
+	async focusNodeNameInput(): Promise<void> {
+		await this.getNodeNameContainer().getByTestId('inline-edit-preview').click();
+		await expect(this.getNodeNameInput()).toBeFocused();
 	}
 
 	async clickFloatingNodeByPosition(
