@@ -6,18 +6,27 @@ import { InstanceSettings } from 'n8n-core';
 import { mock } from 'vitest-mock-extended';
 
 import { AiService } from '@/services/ai.service';
-import { ExecutionDataJsonStore } from '@/executions/execution-data/execution-data-json-store';
-import { AgentProjectLookupProxy, FavoriteResourceResolverRegistry } from '@n8n/backend-services';
+import { FolderContentService } from '@/services/folder-content.service';
+import {
+	AgentProjectLookupProxy,
+	ExecutionRetentionService,
+	FavoriteResourceResolverRegistry,
+	WorkflowProjectService,
+	ExecutionDataJsonStore,
+} from '@n8n/backend-services';
 import { SandboxSettingsService } from '@/services/sandbox-settings.service';
+import { ServiceAccountProjects } from '@/services/service-account-projects';
 import { AgentUsageProviderProxy } from '@/modules/workflow-index/agent-usage-provider-proxy.service';
-import { KnowledgeSandboxProviderRegistry } from '@/modules/knowledge/knowledge-sandbox-provider-registry';
+import { KnowledgeSandboxProviderProxy } from '@/modules/knowledge/knowledge-sandbox-provider-proxy';
 import { SkillUsageProxy } from '@/modules/skills';
 import { ServiceAccountUsageProxy } from '@/services/service-account-usage-proxy.service';
 
+import { AgentFolderService } from '../agent-folder.service';
 import { AgentChannelMediaRetentionTask } from '../agent-channel-media-retention.task';
 import { AgentKnowledgeSnapshotTask } from '../agent-knowledge-snapshot.task';
 import { AgentCheckpointPruningTask } from '../agent-checkpoint-pruning.task';
 import { AgentInterruptedExecutionSweepTask } from '../agent-interrupted-execution-sweep.task';
+import { AgentServiceAccountService } from '../agent-service-account.service';
 import { AgentsSettingsService } from '../agents-settings.service';
 import { AgentsModule } from '../agents.module';
 import { AgentDependencyIndexListener } from '../agent-dependency-index.listener';
@@ -55,6 +64,12 @@ import { makeKnowledgeAvailabilityService } from '@/modules/knowledge/__tests__/
  * executes.
  */
 function setUpContainerForInit() {
+	const executionRetention = mock<ExecutionRetentionService>();
+	const workflowProjects = mock<WorkflowProjectService>();
+	Container.set(ExecutionRetentionService, executionRetention);
+	Container.set(WorkflowProjectService, workflowProjects);
+	Container.set(FolderContentService, mock<FolderContentService>());
+	Container.set(AgentFolderService, mock<AgentFolderService>());
 	Container.set(SandboxSettingsService, mock<SandboxSettingsService>());
 	Container.set(AgentsService, mock<AgentsService>());
 	Container.set(AgentDependencyIndexListener, mock<AgentDependencyIndexListener>());
@@ -73,14 +88,18 @@ function setUpContainerForInit() {
 	const serviceAccountUsage = mock<AgentServiceAccountUsage>();
 	Container.set(ServiceAccountUsageProxy, serviceAccountUsageProxy);
 	Container.set(AgentServiceAccountUsage, serviceAccountUsage);
-	const knowledgeSandboxProviderRegistry = mock<KnowledgeSandboxProviderRegistry>();
+	const knowledgeSandboxProviderProxy = mock<KnowledgeSandboxProviderProxy>();
 	const knowledgeSandboxProvider = mock<AgentKnowledgeSandboxProvider>();
-	Container.set(KnowledgeSandboxProviderRegistry, knowledgeSandboxProviderRegistry);
+	Container.set(KnowledgeSandboxProviderProxy, knowledgeSandboxProviderProxy);
 	Container.set(AgentKnowledgeSandboxProvider, knowledgeSandboxProvider);
 	Container.set(FavoriteResourceResolverRegistry, mock<FavoriteResourceResolverRegistry>());
 	Container.set(AgentCredentialDependencyRepository, mock<AgentCredentialDependencyRepository>());
 	Container.set(AgentWorkflowDependencyRepository, mock<AgentWorkflowDependencyRepository>());
 	Container.set(AgentUsageProviderProxy, mock<AgentUsageProviderProxy>());
+	const serviceAccountProjects = mock<ServiceAccountProjects>();
+	const agentServiceAccountService = mock<AgentServiceAccountService>();
+	Container.set(ServiceAccountProjects, serviceAccountProjects);
+	Container.set(AgentServiceAccountService, agentServiceAccountService);
 
 	// The real registry — this is what the test asserts against.
 	const registry = new ChatIntegrationRegistry();
@@ -108,6 +127,10 @@ function setUpContainerForInit() {
 	);
 
 	return {
+		executionRetention,
+		workflowProjects,
+		serviceAccountProjects,
+		agentServiceAccountService,
 		registry,
 		slackIntegration,
 		telegramIntegration,
@@ -115,7 +138,7 @@ function setUpContainerForInit() {
 		discordIntegration,
 		whatsAppIntegration,
 		n8nChatIntegration,
-		knowledgeSandboxProviderRegistry,
+		knowledgeSandboxProviderProxy,
 		knowledgeSandboxProvider,
 		serviceAccountUsageProxy,
 		serviceAccountUsage,
@@ -232,15 +255,20 @@ describe('AgentsModule', () => {
 			expect(agentRepository.getProjectIdById).toHaveBeenCalledWith('agent-1');
 		});
 
-		it('registers the knowledge sandbox provider with the knowledge module', async () => {
-			const { knowledgeSandboxProviderRegistry, knowledgeSandboxProvider } =
-				setUpContainerForInit();
+		it('registers the agent service accounts with the share pickers', async () => {
+			const { serviceAccountProjects, agentServiceAccountService } = setUpContainerForInit();
 
 			await module.init();
 
-			expect(knowledgeSandboxProviderRegistry.register).toHaveBeenCalledWith(
-				knowledgeSandboxProvider,
-			);
+			expect(serviceAccountProjects.register).toHaveBeenCalledWith(agentServiceAccountService);
+		});
+
+		it('registers the knowledge sandbox provider with the knowledge module', async () => {
+			const { knowledgeSandboxProviderProxy, knowledgeSandboxProvider } = setUpContainerForInit();
+
+			await module.init();
+
+			expect(knowledgeSandboxProviderProxy.register).toHaveBeenCalledWith(knowledgeSandboxProvider);
 		});
 
 		it('tells core which agent acts as a service account', async () => {
@@ -249,6 +277,21 @@ describe('AgentsModule', () => {
 			await module.init();
 
 			expect(serviceAccountUsageProxy.register).toHaveBeenCalledWith(serviceAccountUsage);
+		});
+
+		it('registers the approval retention and private owner policies', async () => {
+			const { executionRetention, workflowProjects } = setUpContainerForInit();
+
+			await module.init();
+
+			expect(executionRetention.register).toHaveBeenCalledWith(
+				'agent-approvals',
+				expect.any(Function),
+			);
+			expect(workflowProjects.registerPrivateOwner).toHaveBeenCalledWith(
+				'agent-approvals',
+				expect.any(Function),
+			);
 		});
 	});
 });

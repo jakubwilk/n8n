@@ -8,7 +8,7 @@ import {
 
 const minimalConfig = {
 	name: 'test-agent',
-	model: 'anthropic/claude-sonnet-4-5',
+	model: 'anthropic/claude-sonnet-5-5',
 	instructions: 'Help the user.',
 };
 
@@ -912,12 +912,11 @@ describe('AgentJsonConfigSchema — config.guardrails.tools', () => {
 			blockUserinfo: true,
 			allowSubdomains: false,
 		},
-		{ kind: 'customRegex', regex: [{ name: 'ticket', value: '[A-Z]+-\\d+' }] },
 		{ kind: 'jailbreak' },
 		{ kind: 'jailbreak', prompt: 'Detect jailbreaks', threshold: 0.7 },
 		{ kind: 'nsfw', threshold: 0 },
 		{ kind: 'topicalAlignment', prompt: 'Stay on topic', threshold: 1 },
-		{ kind: 'customPrompt', prompt: 'Check the output' },
+		{ kind: 'workflow', workflowId: 'wf-1' },
 	])('accepts a valid %s guardrail', (guardrail) => {
 		expect(parseGuardrails([{ ...baseGuardrail, ...guardrail }]).success).toBe(true);
 	});
@@ -994,19 +993,28 @@ describe('AgentJsonConfigSchema — config.guardrails.tools', () => {
 		).toBe(false);
 	});
 
-	it.each(['[A-Z', '(', '*'])('rejects a customRegex value of %s that does not parse', (value) => {
+	it('rejects the discarded customRegex kind', () => {
 		expect(
-			parseGuardrails([{ ...baseGuardrail, kind: 'customRegex', regex: [{ name: 'r', value }] }])
-				.success,
+			parseGuardrails([
+				{ ...baseGuardrail, kind: 'customRegex', regex: [{ name: 'r', value: 'a+' }] },
+			]).success,
 		).toBe(false);
 	});
 
-	it('accepts a customRegex value in /pattern/flags literal form', () => {
-		expect(
-			parseGuardrails([
-				{ ...baseGuardrail, kind: 'customRegex', regex: [{ name: 'r', value: '/ticket-\\d+/gi' }] },
-			]).success,
-		).toBe(true);
+	it('rejects a workflow guardrail without a check workflow id', () => {
+		expect(parseGuardrails([{ ...baseGuardrail, kind: 'workflow' }]).success).toBe(false);
+	});
+
+	it('rejects a workflow guardrail at the after stage', () => {
+		const result = parseGuardrails([
+			{ ...baseGuardrail, kind: 'workflow', workflowId: 'wf-1', stage: 'after' },
+		]);
+		expect(result.success).toBe(false);
+		if (!result.success) {
+			expect(result.error.errors[0].message).toBe(
+				'A workflow guardrail cannot run after a tool call',
+			);
+		}
 	});
 });
 
