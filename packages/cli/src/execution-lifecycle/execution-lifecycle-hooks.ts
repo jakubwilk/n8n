@@ -4,7 +4,6 @@ import {
 	type RedactableExecution,
 	ExecutionRedactionServiceProxy,
 } from '@n8n/backend-services';
-import { ExecutionsConfig } from '@n8n/config';
 import type { User } from '@n8n/db';
 import { ExecutionRepository, UserRepository } from '@n8n/db';
 import { LifecycleMetadata } from '@n8n/decorators';
@@ -25,6 +24,7 @@ import type {
 	ITaskData,
 	IWorkflowBase,
 	IWorkflowExecutionDataProcess,
+	RelatedAgentRun,
 	RelatedExecution,
 	WorkflowExecuteMode,
 } from 'n8n-workflow';
@@ -36,7 +36,7 @@ import {
 import { ensureError } from '@n8n/utils/errors/ensure-error';
 
 import { executeErrorWorkflow } from './execute-error-workflow';
-import { assignDatabaseFilesToExecution, restoreBinaryDataId } from './restore-binary-data-id';
+import { restoreBinaryDataId } from './restore-binary-data-id';
 import { saveExecutionProgress } from './save-execution-progress';
 import {
 	determineFinalExecutionStatus,
@@ -182,6 +182,7 @@ function hookFunctionsWorkflowEvents(
 	projectName?: string,
 	source?: IWorkflowExecutionDataProcess['source'],
 	telemetryMetadata?: IWorkflowExecutionDataProcess['telemetryMetadata'],
+	parentAgentRun?: RelatedAgentRun,
 ) {
 	const eventService = Container.get(EventService);
 	hooks.addHandler('workflowExecuteBefore', function () {
@@ -193,6 +194,7 @@ function hookFunctionsWorkflowEvents(
 			mode,
 			projectId,
 			projectName,
+			...(parentAgentRun ? { parentAgentRun } : {}),
 		});
 	});
 	hooks.addHandler('workflowExecuteAfter', function (runData) {
@@ -233,6 +235,7 @@ function hookFunctionsWorkflowEvents(
 			projectName,
 			...(source ? { source } : {}),
 			...(telemetryMetadata ? { telemetryMetadata } : {}),
+			...(parentAgentRun ? { parentAgentRun } : {}),
 		});
 	});
 }
@@ -314,9 +317,7 @@ function toMinimalTaskMetadata(taskData: ITaskData): Omit<ITaskData, 'data'> {
 		const { subNodeExecutionData: ___, ...safeMetadata } = metadata;
 		result.metadata = safeMetadata;
 	}
-	if (error) {
-		result.redactedError = redactExecutionError(error);
-	}
+	if (error) result.redactedError = redactExecutionError(error);
 	return result;
 }
 
@@ -413,9 +414,8 @@ function hookFunctionsPush(
 				nodeName,
 				userId: pushRefUserId,
 			});
-			if (!memoryStoppedExecutions.isStopped(executionId)) {
+			if (!memoryStoppedExecutions.isStopped(executionId))
 				sendMetadata(toMinimalTaskMetadata(data));
-			}
 			return;
 		}
 
@@ -556,21 +556,6 @@ function hookFunctionsPush(
 	});
 }
 
-function hookFunctionsPreExecute(
-	hooks: ExecutionLifecycleHooks,
-	source?: IWorkflowExecutionDataProcess['source'],
-) {
-	if (!Container.get(ExecutionsConfig).preExecuteErrorCreatesExecution) {
-		return;
-	}
-
-	const externalHooks = Container.get(ExternalHooks);
-	const workflowContext = Container.get(WorkflowHookContextService);
-	hooks.addHandler('workflowExecuteBefore', async function (workflow) {
-		await externalHooks.run('workflow.preExecute', [workflow, this.mode, workflowContext, source]);
-	});
-}
-
 function hookFunctionsPostExecute(hooks: ExecutionLifecycleHooks) {
 	const externalHooks = Container.get(ExternalHooks);
 	const workflowContext = Container.get(WorkflowHookContextService);
@@ -703,9 +688,6 @@ function hookFunctionsSave(
 				this.workflowData.id,
 				binaryDataService,
 			);
-		} else {
-			// Not for a sub-execution: its run data refers to files of its parent.
-			await assignDatabaseFilesToExecution(fullRunData, this.executionId);
 		}
 
 		const isManualMode = this.mode === 'manual';
@@ -904,8 +886,6 @@ function hookFunctionsSaveWorker(
 		});
 		runsEndedBySave.delete(fullRunData);
 
-		await restoreBinaryDataId(fullRunData, this.executionId, this.mode);
-
 		const { parentExecution } = fullRunData.data;
 		if (parentExecution) {
 			await duplicateBinaryDataToParent(
@@ -914,9 +894,6 @@ function hookFunctionsSaveWorker(
 				this.workflowData.id,
 				binaryDataService,
 			);
-		} else {
-			// Not for a sub-execution: its run data refers to files of its parent.
-			await assignDatabaseFilesToExecution(fullRunData, this.executionId);
 		}
 
 		const isManualMode = this.mode === 'manual';
@@ -1020,13 +997,13 @@ export function getLifecycleHooksForSubExecutions(
 	const hooks = new ExecutionLifecycleHooks(mode, executionId, workflowData);
 	const saveSettings = toSaveSettings(workflowData.settings);
 	hookFunctionsMemoryGuard(hooks);
+	// No `parentAgentRun`: only the execution that an agent's workflow tool starts names the agent.
 	hookFunctionsWorkflowEvents(hooks, userId, projectId, projectName, undefined, telemetryMetadata);
 	hookFunctionsNodeEvents(hooks);
 	hookFunctionsFinalizeExecutionStatus(hooks);
 	hookFunctionsSave(hooks, { saveSettings, parentExecution });
 	hookFunctionsSaveProgress(hooks, { saveSettings });
 	hookFunctionsStatistics(hooks);
-	hookFunctionsPreExecute(hooks);
 	hookFunctionsPostExecute(hooks);
 	Container.get(ModulesHooksRegistry).addHooks(hooks);
 	return hooks;
@@ -1087,7 +1064,6 @@ export function getLifecycleHooksForScalingWorker(
 	hookFunctionsSaveWorker(hooks, optionalParameters);
 	hookFunctionsSaveProgress(hooks, optionalParameters);
 	hookFunctionsStatistics(hooks, source);
-	hookFunctionsPreExecute(hooks, source);
 	hookFunctionsPostExecute(hooks);
 
 	if (executionMode === 'manual' && Container.get(InstanceSettings).isWorker) {
@@ -1132,9 +1108,17 @@ export function getLifecycleHooksForScalingMain(
 	const executionPersistence = Container.get(ExecutionPersistence);
 	const unsavedManualExecutionService = Container.get(UnsavedManualExecutionService);
 
-	hookFunctionsWorkflowEvents(hooks, userId, projectId, projectName, source, telemetryMetadata);
+	// Read the marker here: the run that main gets back from a worker can be a slim summary without it.
+	hookFunctionsWorkflowEvents(
+		hooks,
+		userId,
+		projectId,
+		projectName,
+		source,
+		telemetryMetadata,
+		data.executionData?.parentAgentRun,
+	);
 	hookFunctionsSaveProgress(hooks, optionalParameters);
-	hookFunctionsPreExecute(hooks, source);
 	hookFunctionsPostExecute(hooks);
 	hookFunctionsFinalizeExecutionStatus(hooks);
 
@@ -1243,14 +1227,22 @@ export function getLifecycleHooksForRegularMain(
 		suppressErrorWorkflow,
 	};
 	hookFunctionsMemoryGuard(hooks);
-	hookFunctionsWorkflowEvents(hooks, userId, projectId, projectName, source, telemetryMetadata);
+	// Read the marker here, so that a failed run without run data still names the agent.
+	hookFunctionsWorkflowEvents(
+		hooks,
+		userId,
+		projectId,
+		projectName,
+		source,
+		telemetryMetadata,
+		data.executionData?.parentAgentRun,
+	);
 	hookFunctionsNodeEvents(hooks);
 	hookFunctionsFinalizeExecutionStatus(hooks);
 	hookFunctionsSave(hooks, optionalParameters);
 	hookFunctionsPush(hooks, optionalParameters, source);
 	hookFunctionsSaveProgress(hooks, optionalParameters);
 	hookFunctionsStatistics(hooks, source);
-	hookFunctionsPreExecute(hooks, source);
 	hookFunctionsPostExecute(hooks);
 	Container.get(ModulesHooksRegistry).addHooks(
 		hooks,
