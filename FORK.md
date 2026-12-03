@@ -117,6 +117,42 @@ Po scaleniu:
   ```
   Aktywne mają zostać tylko `Build Coolify images` i `Upstream stable check`.
 
+### Dużo konfliktów po zmianie linii wydań (np. 2.49.x → 3.x)
+
+Czasem issue wymienia dziesiątki albo setki plików z konfliktem, prawie wszystkie spoza listy modyfikacji poniżej. Przyczyna: `dev` stoi na gałęzi poprawek upstream (np. 2.49.x), a nowy tag `stable` leży na innej linii (np. 3.x). Obie linie mają te same poprawki, wprowadzone osobno, i to one kolidują. Ręczne rozwiązywanie takich konfliktów nie ma sensu.
+
+Zasada: treść merge commita = nowy tag + różnica „poprzedni tag upstream → `dev`”, czyli same zmiany forka. Merge commit dalej ma dwóch rodziców (`dev` i tag), więc historia upstream zostaje jak przy zwykłym merge. Tak zrobiono aktualizację do 3.4.1 (PR #42).
+
+Kroki 1–3 jak w procedurze ręcznej, potem:
+
+```bash
+# 4. Poprzedni tag upstream w dev (najwyższa wersja, którą dev zawiera)
+OLD=$(git tag --merged origin/dev --sort=-v:refname 'n8n@*' | grep -E '^n8n@[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+
+# 5. Symulacja: zmiany forka nałożone na nowy tag. Niczego nie zmienia w repozytorium.
+git merge-tree --write-tree --name-only --merge-base="$OLD^{commit}" "n8n@X.Y.Z^{commit}" origin/dev
+#    1. linia = drzewo wynikowe (dalej: <drzewo>), potem pliki z konfliktem.
+#    Konflikty mają być tylko w plikach forka. Inaczej przerwij i wyjaśnij przyczynę.
+
+# 6. Gałąź z dev, merge bez commita, potem podmiana treści na <drzewo>
+git checkout -b upstream/n8n-X.Y.Z origin/dev
+git merge --no-ff --no-commit "n8n@X.Y.Z"   # konflikty z tego kroku pomiń
+git read-tree -u --reset <drzewo>           # nadpisuje indeks i drzewo robocze, merge zostaje w toku
+
+# 7. Rozwiąż markery w plikach z listy z kroku 5 (zwykle zachowaj obie strony), potem git add
+git grep -n '^<<<<<<< '                     # musi być pusto
+
+# 8. Różnica względem tagu = tylko pliki forka
+git diff --cached --name-only "n8n@X.Y.Z"
+git commit -m "chore: merge n8n@X.Y.Z (stable) into dev"
+```
+
+Dalej jak w procedurze ręcznej: build i testy funkcji forka lokalnie, push, PR do `dev` z `Closes #<issue>`, scalenie przez **Create a merge commit**.
+
+Uwagi:
+- Na Windows pliki z kroku 7 mają w kopii roboczej końce linii CRLF. Szukając tekstu skryptem, uwzględnij `\r\n`.
+- Jeśli plik z tabeli modyfikacji zniknie z różnicy w kroku 8, upstream wprowadził tę samą zmianę. Usuń go wtedy z tabeli (tak było z `folders.api.ts` w 3.4.1).
+
 ## Własne zmiany w n8n
 
 1. `git checkout -b feature/<nazwa> origin/dev`
@@ -133,12 +169,13 @@ To oprogramowanie jest zmodyfikowaną wersją n8n. Licencja Sustainable Use Lice
 |---|---|
 | Długie nazwy folderów i workflowów zawijają się w filtrach (dropdown) | `features/core/folders/components/FolderFilterDropdown.vue`, `features/credentials/components/WorkflowFilterDropdown.vue` |
 | Listy zasobów (workflowy, credentiale, egzekucje, data tables, agenty, zmienne) mają co najmniej 60% wysokości okna i odstęp na dole. Gdy nagłówek i lista się nie mieszczą, przewija się cała treść strony | `app/components/layouts/PageViewLayoutList.vue`, `app/components/layouts/ResourcesListLayout.vue`, `features/execution/executions/components/global/GlobalExecutionsList.vue` (komentarze `Fork:`) |
-| Sekcja „Folders” w lewym panelu: lista folderów głównych z projektu Personal. Widoczna tylko z licencją folderów (`feat:folders`) i przy rozwiniętym panelu | nowy `features/core/folders/components/PersonalFoldersNavigation.vue`, wpięcie w `features/collaboration/projects/components/ProjectNavigation.vue` (komentarz `Fork:`), filtr `parentFolderId` w `features/core/folders/folders.api.ts`, klucz `projects.menu.folders` w `@n8n/i18n/src/locales/en.json` |
+| Sekcja „Folders” w lewym panelu: lista folderów głównych z projektu Personal. Widoczna tylko z licencją folderów (`feat:folders`) i przy rozwiniętym panelu | nowy `features/core/folders/components/PersonalFoldersNavigation.vue`, wpięcie w `features/collaboration/projects/components/ProjectNavigation.vue` (komentarz `Fork:`), klucz `projects.menu.folders` w `@n8n/i18n/src/locales/en.json` |
 | Sekcja „Server” na Overview: CPU, RAM i dysk serwera z wykresami z ostatniej godziny. Moduł backendu `host-stats`, domyślnie wyłączony | nowy moduł `packages/cli/src/modules/host-stats/`, typy `packages/@n8n/api-types/src/host-stats.ts` (eksport w `index.ts`), nazwa w `MODULE_NAMES` w `packages/@n8n/backend-common/src/modules/modules.config.ts`, nowy katalog `features/fork/host-stats/` (dane w store Pinia `hostStats.store.ts`, więc panel nie miga przy zmianie zakładki), wpięcie w `features/collaboration/projects/components/ProjectHeader.vue` (komentarz `Fork:`), klucze `hostStats.*` w `@n8n/i18n/src/locales/en.json` |
 | Filtr „Folders” na liście workflowów. Obejmuje podfoldery. Na stronie projektu pokazuje foldery tego projektu, a na Overview foldery projektu Personal | nowy `features/core/folders/components/FolderFilterDropdown.vue`, `app/views/WorkflowsView.vue` (komentarz `Fork:` przy `folderFilterProjectId`), `parentFolderIds` w `app/stores/workflowsList.store.ts`, nowy `packages/cli/src/workflows/folder-filter.ts`, wywołanie w `packages/cli/src/workflows/workflows.controller.ts`, `packages/cli/src/middlewares/list-query/dtos/workflow.filter.dto.ts`, klucze `workflows.filters.folders*` w `@n8n/i18n/src/locales/en.json` |
 | Filtr „Used in workflows” na liście credentiali | nowy `features/credentials/components/WorkflowFilterDropdown.vue`, nowy `features/credentials/composables/useCredentialWorkflowFilter.ts`, `features/credentials/views/CredentialsView.vue`, klucze `credentials.filters.workflows*` w `@n8n/i18n/src/locales/en.json` |
+| Animowana ramka gradientowa (róż i szary) przy najechaniu na elementy z obramowaniem i przy fokusie pól. W spoczynku wygląd się nie zmienia. Obramowania ze znaczeniem (błąd, ostrzeżenie, zaznaczenie, nieaktywne), canvas i node creator zostają bez zmian. Przy `prefers-reduced-motion` ramka się nie obraca | nowy plugin PostCSS `packages/frontend/editor-ui/postcss/fork-hover-gradient.cjs`, wpięcie w `packages/frontend/editor-ui/postcss.config.cjs` (komentarz `Fork:`), nowy `app/css/fork/_hover-gradient.scss` (animacja, ramki pól Element Plus), import w `app/css/index.scss` (komentarz `Fork:`) |
 
-Ścieżki `features/...` są względem `packages/frontend/editor-ui/src/`. Przy konflikcie w tych plikach podczas merge tagu upstream zachowaj zmianę z listy.
+Ścieżki `features/...` i `app/...` są względem `packages/frontend/editor-ui/src/`. Przy konflikcie w tych plikach podczas merge tagu upstream zachowaj zmianę z listy.
 
 Nie zmieniamy plików `.ee.` (licencja `LICENSE_EE.md`) i nie obchodzimy sprawdzania licencji.
 
