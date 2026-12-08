@@ -1,12 +1,9 @@
 <script setup lang="ts">
 // Fork: one-hour usage line of the host stats section.
+import { Line } from '@n8n/design-system/charts';
 import type { ChartData, ChartOptions, TooltipItem } from 'chart.js';
-import { Chart as ChartJS, Filler } from 'chart.js';
+import { Filler } from 'chart.js';
 import { computed } from 'vue';
-import { Line } from 'vue-chartjs';
-
-// The global chart plugin does not register the area fill.
-ChartJS.register(Filler);
 
 const props = defineProps<{
 	label: string;
@@ -57,7 +54,8 @@ const options = computed<ChartOptions<'line'>>(() => ({
 
 <template>
 	<div :class="$style.chart">
-		<Line :data="data" :options="options" />
+		<!-- The shared Line does not register the area fill. -->
+		<Line :data="data" :options="options" :plugins="[Filler]" />
 	</div>
 </template>
 
