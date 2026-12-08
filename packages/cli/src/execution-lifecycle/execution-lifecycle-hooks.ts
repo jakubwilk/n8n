@@ -36,7 +36,7 @@ import {
 import { ensureError } from '@n8n/utils/errors/ensure-error';
 
 import { executeErrorWorkflow } from './execute-error-workflow';
-import { restoreBinaryDataId } from './restore-binary-data-id';
+import { assignDatabaseFilesToExecution, restoreBinaryDataId } from './restore-binary-data-id';
 import { saveExecutionProgress } from './save-execution-progress';
 import {
 	determineFinalExecutionStatus,
@@ -183,6 +183,7 @@ function hookFunctionsWorkflowEvents(
 	source?: IWorkflowExecutionDataProcess['source'],
 	telemetryMetadata?: IWorkflowExecutionDataProcess['telemetryMetadata'],
 	parentAgentRun?: RelatedAgentRun,
+	triggerNodeType?: string | null,
 ) {
 	const eventService = Container.get(EventService);
 	hooks.addHandler('workflowExecuteBefore', function () {
@@ -217,6 +218,11 @@ function hookFunctionsWorkflowEvents(
 		}
 
 		const { executionId, workflowData: workflow } = this;
+
+		// Early failures can return a new run object without the recorded start data.
+		if (runData.data.startData?.triggerNodeType === undefined && triggerNodeType !== undefined) {
+			(runData.data.startData ??= {}).triggerNodeType = triggerNodeType;
+		}
 
 		if (runData.data.startData) {
 			const originalDestination = runData.data.startData.originalDestinationNode;
@@ -317,7 +323,9 @@ function toMinimalTaskMetadata(taskData: ITaskData): Omit<ITaskData, 'data'> {
 		const { subNodeExecutionData: ___, ...safeMetadata } = metadata;
 		result.metadata = safeMetadata;
 	}
-	if (error) result.redactedError = redactExecutionError(error);
+	if (error) {
+		result.redactedError = redactExecutionError(error);
+	}
 	return result;
 }
 
@@ -414,8 +422,9 @@ function hookFunctionsPush(
 				nodeName,
 				userId: pushRefUserId,
 			});
-			if (!memoryStoppedExecutions.isStopped(executionId))
+			if (!memoryStoppedExecutions.isStopped(executionId)) {
 				sendMetadata(toMinimalTaskMetadata(data));
+			}
 			return;
 		}
 
@@ -688,6 +697,9 @@ function hookFunctionsSave(
 				this.workflowData.id,
 				binaryDataService,
 			);
+		} else {
+			// Not for a sub-execution: its run data refers to files of its parent.
+			await assignDatabaseFilesToExecution(fullRunData, this.executionId);
 		}
 
 		const isManualMode = this.mode === 'manual';
@@ -886,6 +898,8 @@ function hookFunctionsSaveWorker(
 		});
 		runsEndedBySave.delete(fullRunData);
 
+		await restoreBinaryDataId(fullRunData, this.executionId, this.mode);
+
 		const { parentExecution } = fullRunData.data;
 		if (parentExecution) {
 			await duplicateBinaryDataToParent(
@@ -894,6 +908,9 @@ function hookFunctionsSaveWorker(
 				this.workflowData.id,
 				binaryDataService,
 			);
+		} else {
+			// Not for a sub-execution: its run data refers to files of its parent.
+			await assignDatabaseFilesToExecution(fullRunData, this.executionId);
 		}
 
 		const isManualMode = this.mode === 'manual';
@@ -1117,6 +1134,7 @@ export function getLifecycleHooksForScalingMain(
 		source,
 		telemetryMetadata,
 		data.executionData?.parentAgentRun,
+		data.executionData?.startData?.triggerNodeType,
 	);
 	hookFunctionsSaveProgress(hooks, optionalParameters);
 	hookFunctionsPostExecute(hooks);
@@ -1236,6 +1254,7 @@ export function getLifecycleHooksForRegularMain(
 		source,
 		telemetryMetadata,
 		data.executionData?.parentAgentRun,
+		data.executionData?.startData?.triggerNodeType,
 	);
 	hookFunctionsNodeEvents(hooks);
 	hookFunctionsFinalizeExecutionStatus(hooks);
