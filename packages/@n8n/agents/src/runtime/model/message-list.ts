@@ -126,8 +126,12 @@ export class AgentMessageList {
 	private inputSet = new Set<AgentDbMessage>();
 
 	private responseSet = new Set<AgentDbMessage>();
+	// Observation can cover a tool batch before the model gets its first look at it.
+	private readonly unseenToolHosts = new Set<AgentDbMessage>();
 
 	private lastCreatedAt: number = 0;
+
+	private toolContinuation?: SerializedMessageList['toolContinuation'];
 
 	/**
 	 * Observation-cursor keyset boundary. When set, messages at or before it are
@@ -200,11 +204,14 @@ export class AgentMessageList {
 				m.createdAt instanceof Date ? m.createdAt.getTime() : new Date(m.createdAt).getTime();
 			if (Number.isFinite(t) && t > max) max = t;
 		}
-		this.lastCreatedAt = max;
+		this.lastCreatedAt = Math.max(this.lastCreatedAt, max);
 	}
 
 	/** Rendered observation-log memory for this run. Set by buildMessageList / resume. */
 	observationLogMemory: string | undefined;
+
+	/** References to calls excluded at turn start, before this list loaded. */
+	earlierCompactedToolCalls: string[] = [];
 
 	/**
 	 * Where the observation log goes. `system` folds it into the volatile system
@@ -240,6 +247,32 @@ export class AgentMessageList {
 			this.historySet.add(dbMsg);
 		}
 		this.sortAllByCreatedAt();
+	}
+
+	/** Replace stored history while keeping this turn's input and results. */
+	refreshHistory(messages: AgentDbMessage[]): void {
+		const activeIds = new Set(this.turnDelta().map(({ id }) => id));
+		this.all = this.all.filter(
+			(message) => !this.historySet.has(message) || activeIds.has(message.id),
+		);
+		this.historySet.clear();
+		this.addHistory(messages.filter(({ id }) => !activeIds.has(id)));
+	}
+
+	setToolContinuation(toolCallId: string, instruction: string): void {
+		this.toolContinuation = { toolCallId, instruction };
+	}
+
+	hasToolContinuation(toolCallId: string): boolean {
+		return this.toolContinuation?.toolCallId === toolCallId;
+	}
+
+	completeToolContinuation(toolCallId: string): void {
+		if (this.toolContinuation?.toolCallId === toolCallId) this.toolContinuation.ready = true;
+	}
+
+	clearToolContinuationInstruction(): void {
+		if (this.toolContinuation) delete this.toolContinuation.instruction;
 	}
 
 	addInput(messages: AgentMessage[] | AgentDbMessage[]): void {
@@ -289,6 +322,7 @@ export class AgentMessageList {
 		}
 
 		this.responseSet.add(host);
+		this.unseenToolHosts.add(host);
 		return host;
 	}
 
@@ -312,6 +346,7 @@ export class AgentMessageList {
 		}
 
 		this.responseSet.add(host);
+		this.unseenToolHosts.add(host);
 		return host;
 	}
 
@@ -379,6 +414,12 @@ export class AgentMessageList {
 		const logInMessage =
 			this.observationLogPlacement === 'message' && this.observationLogMemory?.trim();
 		if (logInMessage) prependNotes(messages, logInMessage);
+		if (this.toolContinuation?.ready && this.toolContinuation.instruction) {
+			messages.push({
+				role: 'user',
+				content: `<system-reminder>${this.toolContinuation.instruction}</system-reminder>`,
+			});
+		}
 		return {
 			system: buildSystemMessages(
 				baseInstructions,
@@ -396,7 +437,11 @@ export class AgentMessageList {
 	 * Hide messages at or before the observation cursor from the LLM window.
 	 * Later calls overwrite the boundary (cursors only move forward).
 	 */
-	maskObservedMessages(cursor: { lastObservedAt: Date; lastObservedMessageId: string }): void {
+	maskObservedMessages(cursor?: { lastObservedAt: Date; lastObservedMessageId: string }): void {
+		if (!cursor) {
+			this.observationMaskBoundary = undefined;
+			return;
+		}
 		// Store adapters are an open interface: a JSON-backed one can hand back
 		// lastObservedAt as an ISO string. An unusable date would compare as NaN
 		// and mask every message, so fail open and leave the window unmasked.
@@ -411,16 +456,25 @@ export class AgentMessageList {
 		};
 	}
 
+	clearUnseenToolHosts(): void {
+		this.unseenToolHosts.clear();
+	}
+
 	/**
 	 * Messages visible to the LLM: everything after the observation mask
 	 * boundary. Every user input of the current turn stays visible after a
 	 * mid-turn swap, so the model sees the notes, then the request (and any
 	 * follow-ups added during the run), then its own steps.
 	 */
-	llmVisibleMessages(): AgentDbMessage[] {
+	llmVisibleMessages({ includeUnseenTools = true } = {}): AgentDbMessage[] {
 		const boundary = this.observationMaskBoundary;
 		if (!boundary) return this.all;
+		const resumedToolCallHost = this.toolContinuation?.ready
+			? this.findToolCallHost(this.toolContinuation.toolCallId)
+			: undefined;
 		return this.all.filter((m) => {
+			if (m === resumedToolCallHost || (includeUnseenTools && this.unseenToolHosts.has(m)))
+				return true;
 			if (this.inputSet.has(m) && 'role' in m && m.role === 'user') return true;
 			// createdAt can be an ISO string after a checkpoint JSON round-trip. An
 			// unparseable date cannot be compared — keep the message visible rather
@@ -486,8 +540,13 @@ export class AgentMessageList {
 			historyIds: toIds(this.historySet),
 			inputIds: toIds(this.inputSet),
 			responseIds: toIds(this.responseSet),
+			...(this.unseenToolHosts.size > 0 && { unseenToolHostIds: toIds(this.unseenToolHosts) }),
+			...(this.toolContinuation && { toolContinuation: { ...this.toolContinuation } }),
 			...(this.earlierLoadedSkillIds.size > 0 && {
 				earlierLoadedSkillIds: [...this.earlierLoadedSkillIds],
+			}),
+			...(this.earlierCompactedToolCalls.length > 0 && {
+				earlierCompactedToolCalls: [...this.earlierCompactedToolCalls],
 			}),
 		};
 	}
@@ -497,6 +556,7 @@ export class AgentMessageList {
 		const historyIdSet = new Set(data.historyIds);
 		const inputIdSet = new Set(data.inputIds);
 		const responseIdSet = new Set(data.responseIds);
+		const unseenToolHostIds = new Set(data.unseenToolHostIds);
 		for (const m of data.messages) {
 			// createdAt is an ISO string after the checkpoint JSON round-trip —
 			// rehydrate so downstream consumers can rely on the declared Date type.
@@ -506,8 +566,11 @@ export class AgentMessageList {
 			if (historyIdSet.has(msg.id)) list.historySet.add(msg);
 			if (inputIdSet.has(msg.id)) list.inputSet.add(msg);
 			if (responseIdSet.has(msg.id)) list.responseSet.add(msg);
+			if (unseenToolHostIds.has(msg.id)) list.unseenToolHosts.add(msg);
 		}
+		list.toolContinuation = data.toolContinuation && { ...data.toolContinuation };
 		list.addEarlierLoadedSkills(data.earlierLoadedSkillIds ?? []);
+		list.earlierCompactedToolCalls = data.earlierCompactedToolCalls ?? [];
 		list.sortAllByCreatedAt();
 		return list;
 	}
