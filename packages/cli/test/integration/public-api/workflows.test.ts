@@ -1,4 +1,4 @@
-import { N8N_CLIENT_EDITOR_UI, N8N_CLIENT_HEADER } from '@n8n/constants';
+import { LICENSE_FEATURES, N8N_CLIENT_EDITOR_UI, N8N_CLIENT_HEADER } from '@n8n/constants';
 import { EventService, InstanceWriteAccessService } from '@n8n/backend-services';
 import {
 	createTeamProject,
@@ -376,6 +376,68 @@ describe('GET /workflows', () => {
 		expect(response.statusCode).toBe(200);
 		expect(response.body.data).toHaveLength(2);
 		expect(response.body.nextCursor).toBeNull();
+	});
+
+	test('should filter workflows by isArchived', async () => {
+		const [archived, active] = await Promise.all([
+			createWorkflowWithHistory({ isArchived: true, name: 'Archived workflow' }, member),
+			createWorkflowWithHistory({ name: 'Active workflow' }, member),
+		]);
+
+		const included = await authMemberAgent.get('/workflows');
+
+		expect(included.statusCode).toBe(200);
+		expect(included.body.data.map((workflow: { id: string }) => workflow.id).sort()).toEqual(
+			[archived.id, active.id].sort(),
+		);
+
+		const onlyArchived = await authMemberAgent.get('/workflows?isArchived=true');
+
+		expect(onlyArchived.statusCode).toBe(200);
+		expect(onlyArchived.body.data).toHaveLength(1);
+		expect(onlyArchived.body.data[0].id).toBe(archived.id);
+		expect(onlyArchived.body.data[0].isArchived).toBe(true);
+
+		const onlyActive = await authMemberAgent.get('/workflows?isArchived=false');
+
+		expect(onlyActive.statusCode).toBe(200);
+		expect(onlyActive.body.data).toHaveLength(1);
+		expect(onlyActive.body.data[0].id).toBe(active.id);
+		expect(onlyActive.body.data[0].isArchived).toBe(false);
+		expect(onlyActive.body.nextCursor).toBeNull();
+	});
+
+	test('should keep full pages when isArchived filters workflows before pagination', async () => {
+		const archived = await createWorkflowWithHistory({ isArchived: true }, member);
+		await Promise.all([
+			createWorkflowWithHistory({}, member),
+			createWorkflowWithHistory({}, member),
+		]);
+
+		const firstPage = await authMemberAgent.get('/workflows?isArchived=false&limit=1');
+
+		expect(firstPage.statusCode).toBe(200);
+		expect(firstPage.body.data).toHaveLength(1);
+		expect(firstPage.body.data[0].id).not.toBe(archived.id);
+		expect(firstPage.body.data[0].isArchived).toBe(false);
+		expect(firstPage.body.nextCursor).not.toBeNull();
+
+		const secondPage = await authMemberAgent.get(
+			`/workflows?isArchived=false&limit=1&cursor=${firstPage.body.nextCursor}`,
+		);
+
+		expect(secondPage.statusCode).toBe(200);
+		expect(secondPage.body.data).toHaveLength(1);
+		expect(secondPage.body.data[0].id).not.toBe(firstPage.body.data[0].id);
+		expect(secondPage.body.data[0].id).not.toBe(archived.id);
+		expect(secondPage.body.data[0].isArchived).toBe(false);
+		expect(secondPage.body.nextCursor).toBeNull();
+	});
+
+	test('should reject an invalid isArchived value', async () => {
+		const response = await authMemberAgent.get('/workflows?isArchived=yes');
+
+		expect(response.statusCode).toBe(400);
 	});
 
 	test('should return all owned workflows filtered by tag', async () => {
@@ -4466,6 +4528,22 @@ describe('POST /workflows/:workflowId/run', () => {
 		await testDb.truncate(['ExecutionEntity']);
 	});
 
+	beforeEach(() => {
+		license.enable(LICENSE_FEATURES.PUBLIC_API_WORKFLOW_RUN);
+	});
+
+	test('should send a Deprecation header', async () => {
+		const workflow = await createMockWorkflow();
+
+		const response = await authOwnerAgent.post(`/workflows/${workflow.id}/run`).send({
+			runData: { [TRIGGER_NODE_NAME]: taskData({}) },
+			destinationNode: toLastNode,
+		});
+
+		expect(response.statusCode).toBe(200);
+		expect(response.headers.deprecation).toMatch(/^@\d+$/);
+	});
+
 	describe('starting an execution', () => {
 		test('should start a manual execution from run data', async () => {
 			const workflow = await createMockWorkflow();
@@ -4700,6 +4778,20 @@ describe('POST /workflows/:workflowId/run', () => {
 			registerWebhooks.mockRestore();
 			cancelWebhook.mockRestore();
 		});
+	});
+
+	test('should return 403 and start no execution without the licence feature', async () => {
+		license.disable(LICENSE_FEATURES.PUBLIC_API_WORKFLOW_RUN);
+		const workflow = await createMockWorkflow();
+
+		const response = await authOwnerAgent.post(`/workflows/${workflow.id}/run`).send({
+			runData: { [TRIGGER_NODE_NAME]: taskData({}) },
+			destinationNode: toLastNode,
+		});
+
+		expect(response.statusCode).toBe(403);
+		expect(response.body.message).toContain(LICENSE_FEATURES.PUBLIC_API_WORKFLOW_RUN);
+		expect(await fetchExecutionsForWorkflow(workflow.id)).toHaveLength(0);
 	});
 });
 

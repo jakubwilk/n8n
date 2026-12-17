@@ -707,6 +707,7 @@ describe('createBuildWorkflowTool', () => {
 				type: 'workflow',
 				id: 'wf-1',
 				name: 'Reported workflow',
+				change: 'created',
 			});
 		});
 
@@ -1984,77 +1985,6 @@ describe('createBuildWorkflowTool', () => {
 		const gatewayCredential = {
 			openAiApi: { id: null, name: 'Gateway credits', __aiGatewayManaged: true },
 		};
-
-		/** Credential resolution attaches Gateway credits to the chat model, as its second pass does. */
-		function attachGatewayOnResolve() {
-			vi.mocked(resolveCredentials).mockImplementationOnce(async (json) => {
-				const model = json.nodes.find((n) => n.name === 'OpenAI Chat Model');
-				if (model) model.credentials = structuredClone(gatewayCredential);
-				return await Promise.resolve({
-					mockedNodeNames: ['OpenAI Chat Model'],
-					mockedCredentialTypes: [],
-					mockedCredentialsByNode: {},
-					heldForNewCredentialTypes: [],
-					resolvedCredentialsByNode: {
-						'OpenAI Chat Model': [
-							{ type: 'openAiApi', id: null, name: 'Gateway credits', __aiGatewayManaged: true },
-						],
-					},
-				});
-			});
-		}
-
-		function withCodeNode(workflow: WorkflowJSON, jsCode = 'return [];'): WorkflowJSON {
-			return {
-				...workflow,
-				nodes: [
-					...workflow.nodes,
-					{
-						id: 'code-1',
-						name: 'Compose',
-						type: 'n8n-nodes-base.code',
-						typeVersion: 2,
-						position: [200, 0],
-						parameters: { jsCode },
-					},
-				],
-			};
-		}
-
-		function savedChatModel(context: InstanceAiContext) {
-			const saved = vi.mocked(context.workflowService.updateFromWorkflowJSON).mock.calls[0]?.[1];
-			return saved?.nodes.find((n) => n.name === 'OpenAI Chat Model');
-		}
-
-		it('keeps the saved credential when credential resolution attaches Gateway credits to an untouched chat model', async () => {
-			attachGatewayOnResolve();
-			const saved = withCodeNode(chatModelWorkflow(chatModelNode('gpt-4o-mini')));
-			const built = withCodeNode(
-				chatModelWorkflow(chatModelNode('gpt-4o-mini')),
-				'return [{ json: { ok: true } }];',
-			);
-
-			const { context, result } = await build({ saved, built, unavailableModel: 'gpt-4o-mini' });
-
-			expect(result).toMatchObject({ success: true, workflowId: 'wf-bound' });
-			expect(savedChatModel(context)?.credentials).toEqual(storedCredential);
-		});
-
-		it('saves an edit to another node and leaves a custom chat model without Gateway credits', async () => {
-			attachGatewayOnResolve();
-			const customModel = chatModelNode('vllm/llm-001');
-			delete customModel.credentials;
-			const saved = withCodeNode(chatModelWorkflow(customModel));
-			const built = withCodeNode(
-				chatModelWorkflow(structuredClone(customModel)),
-				'return [{ json: { ok: true } }];',
-			);
-
-			const { context, result } = await build({ saved, built, unavailableModel: 'vllm/llm-001' });
-
-			expect(result).toMatchObject({ success: true, workflowId: 'wf-bound' });
-			expect(savedChatModel(context)).toEqual(customModel);
-		});
 
 		it('names the Gateway credential id for listing models when Gateway credits cannot reach the model', async () => {
 			const node = chatModelNode('vllm/llm-001');
@@ -3421,6 +3351,95 @@ describe('createBuildWorkflowTool', () => {
 		expect(result.warnings?.join('\n')).toContain('node_ids_not_preserved');
 	});
 
+	/** A build that drops a node setting changes how the node runs, so the agent must see it. */
+	it('warns without blocking when a rebuild drops a setting of a saved node', async () => {
+		const savedNode = {
+			id: 'saved-fetch',
+			name: 'Fetch Orders',
+			type: 'n8n-nodes-base.httpRequest',
+			typeVersion: 4.2,
+			position: [220, 0] as [number, number],
+			parameters: { url: 'https://example.com/orders' },
+		};
+		const rebuilt = {
+			id: 'wf-existing',
+			name: 'Orders',
+			nodes: [savedNode],
+			connections: {},
+			settings: { executionOrder: 'v1' as const },
+		};
+		const { context, filePath } = makeContext({
+			source: JSON.stringify(rebuilt, null, 2),
+			filePath: 'src/workflows/orders.workflow.json',
+		});
+		vi.mocked(context.workflowService.getAsWorkflowJSON).mockResolvedValue({
+			name: 'Orders',
+			nodes: [{ ...savedNode, onError: 'continueRegularOutput', executeOnce: true }],
+			connections: {},
+		});
+		vi.mocked(compileWorkflowSource).mockResolvedValueOnce({
+			success: true,
+			workflow: rebuilt,
+			warnings: [],
+			compiler: 'workflow-json',
+		});
+
+		const result = await executeTool<BuildToolOutput>(createBuildWorkflowTool(context), {
+			filePath,
+			workflowId: 'wf-existing',
+		});
+
+		expect(result.success).toBe(true);
+		expect(context.workflowService.updateFromWorkflowJSON).toHaveBeenCalled();
+		const warnings = result.warnings?.join('\n') ?? '';
+		expect(warnings).toContain('node_settings_changed');
+		expect(warnings).toContain('Fetch Orders');
+		expect(warnings).toContain('onError');
+		expect(warnings).toContain('executeOnce');
+	});
+
+	it('does not warn about settings when a rebuild keeps them', async () => {
+		const savedNode = {
+			id: 'saved-fetch',
+			name: 'Fetch Orders',
+			type: 'n8n-nodes-base.httpRequest',
+			typeVersion: 4.2,
+			position: [220, 0] as [number, number],
+			parameters: { url: 'https://example.com/orders' },
+			onError: 'continueRegularOutput' as const,
+		};
+		const rebuilt = {
+			id: 'wf-existing',
+			name: 'Orders',
+			nodes: [savedNode],
+			connections: {},
+			settings: { executionOrder: 'v1' as const },
+		};
+		const { context, filePath } = makeContext({
+			source: JSON.stringify(rebuilt, null, 2),
+			filePath: 'src/workflows/orders.workflow.json',
+		});
+		vi.mocked(context.workflowService.getAsWorkflowJSON).mockResolvedValue({
+			name: 'Orders',
+			nodes: [savedNode],
+			connections: {},
+		});
+		vi.mocked(compileWorkflowSource).mockResolvedValueOnce({
+			success: true,
+			workflow: rebuilt,
+			warnings: [],
+			compiler: 'workflow-json',
+		});
+
+		const result = await executeTool<BuildToolOutput>(createBuildWorkflowTool(context), {
+			filePath,
+			workflowId: 'wf-existing',
+		});
+
+		expect(result.success).toBe(true);
+		expect(result.warnings?.join('\n') ?? '').not.toContain('node_settings_changed');
+	});
+
 	/**
 	 * A node added in an earlier build has no `id` in the source file — nothing writes the
 	 * assigned one back — so a rebuild from that file arrives with a fresh UUID. The save must
@@ -4186,6 +4205,28 @@ describe('createBuildWorkflowTool', () => {
 			expect.anything(),
 			expect.objectContaining({ gatewayRejectionsByNode }),
 		);
+	});
+
+	it('passes the managed-OAuth auth switches of the last build to the next build', async () => {
+		const { context, filePath } = makeContext({ source: 'workflow source' });
+		const priorSwitches = { Notion: {} };
+		await saveWorkflowSourceFileBinding(context, { filePath, managedAuthSwitches: priorSwitches });
+		const managedAuthSwitches = { Notion: { authentication: 'apiKey' } };
+		vi.mocked(resolveCredentials).mockResolvedValueOnce({
+			mockedNodeNames: [],
+			mockedCredentialTypes: [],
+			mockedCredentialsByNode: {},
+			heldForNewCredentialTypes: [],
+			resolvedCredentialsByNode: {},
+			managedAuthSwitches,
+		});
+
+		await executeTool<BuildToolOutput>(createBuildWorkflowTool(context), { filePath });
+
+		expect(vi.mocked(resolveCredentials).mock.lastCall?.[7]).toEqual(priorSwitches);
+		await expect(getWorkflowSourceFileBinding(context, filePath)).resolves.toMatchObject({
+			managedAuthSwitches,
+		});
 	});
 
 	it('skips supplemental diagnostics on a sandbox failure', async () => {

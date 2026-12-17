@@ -624,6 +624,67 @@ describe('AgentMessageList — observation masking', () => {
 		expect(list.serialize().messages.map((m) => m.id)).toEqual(['m1', 'm2', 'm3']);
 	});
 
+	it('keeps a settled batch through a checkpoint even if observation covered both results', () => {
+		const list = new AgentMessageList();
+		list.addResponse([makePendingToolCallMsg('a'), makePendingToolCallMsg('b')]);
+		list.setToolCallResult('a', 'build instructions');
+		list.setToolCallError('b', new Error('schema unavailable'));
+
+		const checkpoint = JSON.stringify(list.serialize());
+		const restored = AgentMessageList.deserialize(JSON.parse(checkpoint));
+		const last = restored.messages().at(-1)!;
+		restored.maskObservedMessages({
+			lastObservedAt: last.createdAt,
+			lastObservedMessageId: last.id,
+		});
+		const prompt = JSON.stringify(restored.forLlm('base').messages);
+		expect(prompt).toContain('build instructions');
+		expect(prompt).toContain('schema unavailable');
+
+		restored.clearUnseenToolHosts();
+		const nextPrompt = JSON.stringify(restored.forLlm('base').messages);
+		expect(nextPrompt).not.toContain('build instructions');
+		expect(nextPrompt).not.toContain('schema unavailable');
+	});
+
+	it('refreshes history and preserves the resumed tool context through an observation mask and checkpoint', () => {
+		const list = new AgentMessageList();
+		list.addHistory([dbMsgWithId('deleted', 'Deleted input', at(1))]);
+		list.addResponse([
+			{
+				id: 'call-host',
+				createdAt: at(2),
+				role: 'assistant',
+				content: [
+					{
+						type: 'tool-call',
+						toolCallId: 'call',
+						toolName: 'ledger',
+						input: {},
+						state: 'resolved',
+						output: 82,
+					},
+				],
+			},
+		]);
+		list.refreshHistory([dbMsgWithId('latest', 'Newer conversation', at(3))]);
+		list.setToolContinuation('call', 'Continue with the ledger result.');
+		list.completeToolContinuation('call');
+
+		const restored = AgentMessageList.deserialize(list.serialize());
+		restored.maskObservedMessages({ lastObservedAt: at(2), lastObservedMessageId: 'call-host' });
+		const prompt = JSON.stringify(restored.forLlm('base').messages);
+		expect(restored.messages().map(({ id }) => id)).toEqual(['call-host', 'latest']);
+		expect(prompt).toContain('82');
+		expect(prompt).toContain('Continue with the ledger result.');
+		expect(prompt).toContain('Newer conversation');
+		expect(JSON.stringify(restored.turnDelta())).not.toContain('Continue with the ledger result.');
+		restored.clearToolContinuationInstruction();
+		const followingPrompt = JSON.stringify(restored.forLlm('base').messages);
+		expect(followingPrompt).toContain('82');
+		expect(followingPrompt).not.toContain('Continue with the ledger result.');
+	});
+
 	it('reports loaded skills from masked messages and from earlier history it does not hold', () => {
 		const list = new AgentMessageList();
 		list.addHistory([
