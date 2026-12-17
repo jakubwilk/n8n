@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from '@n8n/i18n';
-import { N8nOption, N8nSelect } from '@n8n/design-system';
+import { N8nOption, N8nSelect } from '@n8n/design-system/legacy';
 import { onMounted, ref } from 'vue';
 
 import { useWorkflowsListStore } from '@/app/stores/workflowsList.store';

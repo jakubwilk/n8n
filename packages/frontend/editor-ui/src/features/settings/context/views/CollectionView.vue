@@ -13,7 +13,6 @@ import {
 	N8nBreadcrumbs,
 	N8nContextMenu,
 	N8nDropdownMenu,
-	N8nHeading,
 	N8nIconButton,
 	N8nInlineTextEdit,
 	N8nText,
@@ -393,7 +392,7 @@ async function removeFile(fileId: string) {
 			<div v-if="collection" :class="$style.column">
 				<div :class="$style.heading">
 					<!-- A user who cannot change the collection sees the name as plain text. -->
-					<N8nHeading tag="h1" size="xlarge">
+					<N8nText tag="h1" step="xl">
 						<!-- A new edit clears the error: the user may put back the saved name, which sends nothing. -->
 						<N8nInlineTextEdit
 							v-if="canEdit"
@@ -409,7 +408,7 @@ async function removeFile(fileId: string) {
 							@focusin="renameError = ''"
 						/>
 						<template v-else>{{ collection.name }}</template>
-					</N8nHeading>
+					</N8nText>
 					<N8nText
 						v-if="renameError"
 						role="alert"
@@ -566,10 +565,9 @@ async function removeFile(fileId: string) {
 	gap: var(--spacing--4xs);
 }
 
-// Make sure the title does not move when the edit starts or ends.
-// At this font size, the small offset of the preview puts it lower than the input.
-.titleEdit :global([data-test-id='inline-edit-preview']) {
-	transform: none;
+// Keep the line height of the heading around the inline edit.
+.titleEdit {
+	--n8n-inline-text-edit--line-height: var(--line-height--xl);
 }
 
 .filePill {
