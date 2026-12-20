@@ -32,7 +32,7 @@ jobs:
     env:
       # Tak jak w upstream CI (.github/workflows/docker-build-push.yml).
       NODE_OPTIONS: '--max-old-space-size=7168'
-      NODE_VERSION: '26.14.0'
+      NODE_VERSION: '26.15.1'
     steps:
       # Runner ma ograniczone miejsce na dysku, a build monorepo i obrazów jest duży.
       - name: Free disk space
