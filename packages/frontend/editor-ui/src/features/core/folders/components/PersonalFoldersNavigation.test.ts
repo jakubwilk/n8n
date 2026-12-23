@@ -4,7 +4,7 @@ import { waitFor } from '@testing-library/vue';
 import { PROJECT_ROOT } from 'n8n-workflow';
 import { createComponentRenderer } from '@/__tests__/render';
 import { mockedStore } from '@/__tests__/utils';
-import { VIEWS } from '@/app/constants';
+import { VIEWS } from '@n8n/frontend-constants/views';
 import { useProjectsStore } from '@/features/collaboration/projects/projects.store';
 import { createTestProject } from '@/features/collaboration/projects/__tests__/utils';
 import { useSettingsStore } from '@n8n/stores/settings.store';
